@@ -4,7 +4,7 @@ set -euo pipefail
 export PATH=$PATH:/snap/bin:/usr/local/bin AWS_DEFAULT_REGION=us-east-1
 . /etc/project.env
 export TAG=$1 IMAGE=$ECR:$1 BUCKET DB_HOST APP_NAME APP_OWNER PREFIX
-get() { aws ssm get-parameter --name "/$PREFIX/$1" --with-decryption --query Parameter.Value --output text; }
+get() { local v; v=$(aws ssm get-parameter --name "/$PREFIX/$1" --with-decryption --query Parameter.Value --output text); printf "%s" "$v"; }
 
 install -d -m 700 /run/campus
 get db_app_rw > /run/campus/DB_PASSWORD
