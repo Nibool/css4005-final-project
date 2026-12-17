@@ -1,25 +1,39 @@
-# Starting point only: lint + tests. Extending it (build, security scans,
-# push to a registry, deploy, rollback) is part of your project.
 name: ci
-
 on:
-  push:
-    branches: [main]
+  push: {branches: [main]}
   pull_request:
-
 permissions:
   contents: read
-
 jobs:
   test:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with: {fetch-depth: 0}
       - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-          cache: pip
-          cache-dependency-path: requirements-dev.txt
+        with: {python-version: "3.12"}
       - run: pip install -r requirements-dev.txt
       - run: ruff check . && ruff format --check .
       - run: pytest -q
+      - name: Secret scan (whole history)
+        run: docker run --rm -v "$PWD:/r" zricethezav/gitleaks:v8.21.2 detect -s /r -v
+      - uses: hashicorp/setup-terraform@v3
+      - run: cd terraform && terraform fmt -check && terraform init -backend=false && terraform validate
+      - name: IaC scan (report)
+        run: docker run --rm -v "$PWD:/r" aquasec/trivy:0.57.1 config /r
+      - run: docker build -t app:ci .
+      - name: Image scan (fail on CRITICAL)
+        run: docker run --rm -v /var/run/docker.sock:/var/run/docker.sock aquasec/trivy:0.57.1 image --exit-code 1 --severity CRITICAL app:ci
+  deploy:
+    needs: test
+    if: github.ref == 'refs/heads/main' && vars.DEPLOY == 'yes'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: us-east-1
+      - run: ./scripts/release.sh "$(git rev-parse --short HEAD)"

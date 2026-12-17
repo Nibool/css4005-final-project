@@ -1,0 +1,79 @@
+#!/bin/bash
+# MySQL ${role}. Runs once at first boot.
+set -euxo pipefail
+exec > >(tee /var/log/bootstrap.log) 2>&1
+export HOME=/root AWS_DEFAULT_REGION=us-east-1 DEBIAN_FRONTEND=noninteractive
+apt-get update && apt-get install -y mysql-server rsync git unattended-upgrades
+snap install aws-cli --classic
+export PATH=$PATH:/snap/bin
+
+# separate encrypted data disk
+ROOT=$(lsblk -no PKNAME "$(findmnt -no SOURCE /)")
+DISK=/dev/$(lsblk -dn -o NAME,TYPE | awk -v r="$ROOT" '$2=="disk" && $1!=r {print $1; exit}')
+systemctl stop mysql
+mkfs.ext4 "$DISK"
+mount "$DISK" /mnt && rsync -a /var/lib/mysql/ /mnt/ && umount /mnt
+echo "UUID=$(blkid -s UUID -o value "$DISK") /var/lib/mysql ext4 defaults,nofail 0 2" >> /etc/fstab
+mount /var/lib/mysql && chown mysql:mysql /var/lib/mysql
+
+cat > /etc/mysql/mysql.conf.d/zz-project.cnf <<CNF
+[mysqld]
+bind-address = 0.0.0.0
+server-id = ${role == "primary" ? 1 : 2}
+gtid_mode = ON
+enforce_gtid_consistency = ON
+CNF
+systemctl start mysql
+
+mysql <<SQL
+SET sql_log_bin=0;
+INSTALL COMPONENT 'file://component_validate_password';
+SET PERSIST validate_password.length = 15;
+SET PERSIST validate_password.policy = 'MEDIUM';
+SET PERSIST validate_password.special_char_count = 0;
+SQL
+
+get() { aws ssm get-parameter --name "/${prefix}/$1" --with-decryption --query Parameter.Value --output text; }
+set +x
+%{ if role == "primary" ~}
+mysql <<SQL
+CREATE DATABASE campus;
+CREATE TABLE campus.items (
+  id INT AUTO_INCREMENT PRIMARY KEY, title VARCHAR(200) NOT NULL, description TEXT NOT NULL,
+  created_at DATETIME NOT NULL, attachment_key VARCHAR(300), attachment_name VARCHAR(200), attachment_type VARCHAR(100));
+CREATE USER 'admin'@'%' IDENTIFIED BY '$(get db_admin)';
+CREATE USER 'app_rw'@'10.153.%' IDENTIFIED BY '$(get db_app_rw)';
+CREATE USER 'app_ro'@'10.153.%' IDENTIFIED BY '$(get db_app_ro)';
+CREATE USER 'repl'@'10.153.%' IDENTIFIED BY '$(get db_repl)';
+GRANT ALL PRIVILEGES ON campus.* TO 'admin'@'%';
+GRANT SELECT, INSERT, UPDATE, DELETE ON campus.* TO 'app_rw'@'10.153.%';
+GRANT SELECT ON campus.* TO 'app_ro'@'10.153.%';
+GRANT REPLICATION SLAVE ON *.* TO 'repl'@'10.153.%';
+SQL
+%{ else ~}
+mysql <<SQL
+CHANGE REPLICATION SOURCE TO SOURCE_HOST='${primary_ip}', SOURCE_USER='repl', SOURCE_PASSWORD='$(get db_repl)',
+  SOURCE_AUTO_POSITION=1, GET_SOURCE_PUBLIC_KEY=1, SOURCE_CONNECT_RETRY=10, SOURCE_RETRY_COUNT=1000;
+START REPLICA;
+SET PERSIST super_read_only = ON;
+SQL
+%{ endif ~}
+set -x
+
+git clone ${repo_url} /opt/app
+{
+  echo "* * * * * root PREFIX=${prefix} /opt/app/scripts/metrics.sh db db-${role}"
+%{ if role == "primary" ~}
+  echo "0 */3 * * * root BUCKET=${bucket} /opt/app/scripts/backup.sh"
+  echo "30 */3 * * * root PREFIX=${prefix} /opt/app/scripts/snapshot.sh"
+%{ endif ~}
+} > /etc/cron.d/campus
+
+# DB error log to CloudWatch
+curl -sO https://amazoncloudwatch-agent.s3.amazonaws.com/ubuntu/amd64/latest/amazon-cloudwatch-agent.deb
+dpkg -i amazon-cloudwatch-agent.deb
+cat > /tmp/cw.json <<JSON
+{"agent":{"run_as_user":"root"},"logs":{"logs_collected":{"files":{"collect_list":[
+{"file_path":"/var/log/mysql/error.log","log_group_name":"/${prefix}/db","log_stream_name":"${role}"}]}}}}
+JSON
+/opt/aws/amazon-cloudwatch-agent/bin/amazon-cloudwatch-agent-ctl -a fetch-config -m ec2 -s -c file:/tmp/cw.json

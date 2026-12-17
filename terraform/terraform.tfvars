@@ -1,0 +1,6 @@
+resource_prefix = "ci-duman-omirgali-7469"
+vpc_cidr        = "10.153.0.0/16"
+app_name        = "Club budgets"
+app_owner       = "Omirgali Duman"
+repo_url        = "https://github.com/Nibool/css4005-final-project.git"
+alert_email     = "duman.omirgali@narxoz.kz"
