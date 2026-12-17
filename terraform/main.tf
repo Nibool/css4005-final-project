@@ -38,6 +38,7 @@ locals {
     db-a     = { net = 20, az = 0 }
     db-b     = { net = 21, az = 1 }
   }
+  bucket    = "${var.resource_prefix}-files-${data.aws_caller_identity.me.account_id}"
   cidr      = { for k, v in local.subnets : k => cidrsubnet(var.vpc_cidr, 8, v.net) }
   server_ip = cidrhost(local.cidr["app-a"], 10)
   db_ip = {
@@ -47,5 +48,5 @@ locals {
 }
 
 output "url" { value = "https://${aws_lb.app.dns_name}" }
-output "bucket" { value = aws_s3_bucket.files.bucket }
+output "bucket" { value = terraform_data.bucket.output }
 output "ecr" { value = aws_ecr_repository.app.repository_url }

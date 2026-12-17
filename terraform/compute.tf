@@ -10,7 +10,7 @@ locals {
     prefix     = local.p
     server_ip  = local.server_ip
     primary_ip = local.db_ip.primary
-    bucket     = aws_s3_bucket.files.bucket
+    bucket     = terraform_data.bucket.output
     repo_url   = var.repo_url
     ecr        = aws_ecr_repository.app.repository_url
     app_name   = var.app_name
@@ -27,7 +27,14 @@ resource "aws_launch_template" "vm" {
     "${path.module}/../scripts/${each.value.sg == "db" ? "db" : "node"}.sh.tftpl",
     merge(local.vars, { role = each.value.role, name = each.key })
   ))
-  vpc_security_group_ids = [aws_security_group.g[each.value.sg].id]
+  network_interfaces {
+    device_index                = 0
+    subnet_id                   = aws_subnet.s[each.value.subnet].id
+    private_ip_address          = each.value.ip
+    security_groups             = [aws_security_group.g[each.value.sg].id]
+    associate_public_ip_address = false
+    delete_on_termination       = true
+  }
 
   iam_instance_profile { name = "LabInstanceProfile" }
   metadata_options {
@@ -60,9 +67,7 @@ resource "aws_launch_template" "vm" {
 }
 
 resource "aws_instance" "vm" {
-  for_each   = local.vms
-  subnet_id  = aws_subnet.s[each.value.subnet].id
-  private_ip = each.value.ip
+  for_each = local.vms
   launch_template {
     id      = aws_launch_template.vm[each.key].id
     version = aws_launch_template.vm[each.key].latest_version

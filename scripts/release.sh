@@ -10,4 +10,4 @@ if ! aws ecr describe-images --repository-name ci-duman-omirgali-7469-app --imag
   docker build -t "$ECR:$TAG" .
   docker push "$ECR:$TAG"
 fi
-./scripts/ssm.sh k3s-server "cd /opt/app && git pull -q && ./scripts/deploy.sh $TAG"
+./scripts/ssm.sh k3s-server "cd /opt/app && git pull -q && bash ./scripts/deploy.sh $TAG"

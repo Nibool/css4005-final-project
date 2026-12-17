@@ -1,6 +1,6 @@
 resource "random_password" "s" {
   for_each    = toset(["db_admin", "db_app_rw", "db_app_ro", "db_repl", "secret_key", "k3s_token"])
-  length      = 40
+  length      = each.key == "db_repl" ? 30 : 40
   special     = false
   min_upper   = 1
   min_lower   = 1

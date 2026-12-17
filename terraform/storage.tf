@@ -1,22 +1,33 @@
-resource "aws_s3_bucket" "files" {
-  bucket        = "${local.p}-files-${data.aws_caller_identity.me.account_id}"
-  force_destroy = true
+# The Learner Lab SCP denies s3:GetBucketObjectLockConfiguration, which the AWS provider
+# calls when it reads an aws_s3_bucket. So the bucket itself is created with the AWS CLI;
+# versioning, encryption, public access block and lifecycle are normal Terraform resources.
+resource "terraform_data" "bucket" {
+  input = local.bucket
+
+  provisioner "local-exec" {
+    command = "aws s3api create-bucket --bucket ${self.input} --region us-east-1"
+  }
+
+  provisioner "local-exec" {
+    when    = destroy
+    command = "${path.module}/../scripts/s3-empty.sh ${self.input}"
+  }
 }
 
 resource "aws_s3_bucket_versioning" "files" {
-  bucket = aws_s3_bucket.files.id
+  bucket = terraform_data.bucket.output
   versioning_configuration { status = "Enabled" }
 }
 
 resource "aws_s3_bucket_server_side_encryption_configuration" "files" {
-  bucket = aws_s3_bucket.files.id
+  bucket = terraform_data.bucket.output
   rule {
     apply_server_side_encryption_by_default { sse_algorithm = "AES256" }
   }
 }
 
 resource "aws_s3_bucket_public_access_block" "files" {
-  bucket                  = aws_s3_bucket.files.id
+  bucket                  = terraform_data.bucket.output
   block_public_acls       = true
   block_public_policy     = true
   ignore_public_acls      = true
@@ -24,7 +35,7 @@ resource "aws_s3_bucket_public_access_block" "files" {
 }
 
 resource "aws_s3_bucket_lifecycle_configuration" "files" {
-  bucket = aws_s3_bucket.files.id
+  bucket = terraform_data.bucket.output
   rule {
     id     = "backups-retention"
     status = "Enabled"
